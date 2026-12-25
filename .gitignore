@@ -12,16 +12,17 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+.pytest_cache/
 
 # Environment
 .env
 .env.local
 
-# Editors/OS
+# Editors / OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 
-# Sandbox artifacts
-.kavach_work/
+# Tooling dumps
+repomix*.xml

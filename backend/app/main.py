@@ -49,14 +49,16 @@ from app.schemas import (
 logger = logging.getLogger("ai_cyber_kavach.main")
 logging.basicConfig(level=logging.INFO)
 
-MAX_RETRIES = 1
+MAX_RETRIES = 2
 SANDBOX_TIMEOUT_S = 30
 OLLAMA_HEALTHCHECK_TIMEOUT_S = 5.0
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     yield
     await aclose_client()
+
 
 app = FastAPI(
     title="AI Cyber Kavach",
@@ -73,14 +75,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 async def _read_uploaded_content(file: Optional[UploadFile], source_code: Optional[str]) -> str:
     if file is not None:
         raw_bytes = await file.read()
         return raw_bytes.decode("utf-8", errors="replace")
     return source_code or ""
 
+
 def _ensure_py_suffix(filename: str) -> str:
     return filename if filename.endswith(".py") else f"{filename}.py"
+
 
 @app.get("/health")
 async def health() -> dict:
@@ -99,10 +104,10 @@ async def health() -> dict:
         return status
 
     try:
-        client = AsyncGroq(api_key=GROQ_API_KEY)
-        models_response = await asyncio.wait_for(
-            client.models.list(), timeout=OLLAMA_HEALTHCHECK_TIMEOUT_S
-        )
+        async with AsyncGroq(api_key=GROQ_API_KEY) as client:
+            models_response = await asyncio.wait_for(
+                client.models.list(), timeout=OLLAMA_HEALTHCHECK_TIMEOUT_S
+            )
         model_ids = [m.id for m in getattr(models_response, "data", [])]
         status["ollama_reachable"] = True
         status["available_models"] = model_ids
@@ -112,6 +117,7 @@ async def health() -> dict:
         status["groq_error"] = str(exc)
 
     return status
+
 
 @app.post("/api/scan", response_model=EvidenceBundle)
 async def scan(
@@ -133,6 +139,7 @@ async def scan(
         bundle = scan_target(str(target_dir), application_name=application_name or resolved_name, use_semgrep=use_semgrep)
 
     return bundle
+
 
 @app.post("/api/pipeline")
 async def pipeline(
@@ -174,26 +181,24 @@ async def pipeline(
 
             t0 = time.time()
 
-            # --- PASS 1: Python AST Taint Scanner (runs in ~0.05s) ---
+            # Pass 1: Python AST taint scan
             ast_scanner = PythonASTScanner()
-            ast_findings = ast_scanner.scan_paths(python_files)
+            ast_findings = _deduplicate(ast_scanner.scan_paths(python_files))
             detect_time_ast = time.time() - t0
 
-            # Immediately populate records so the counter updates to 2 in under a second
             records = [
                 RemediationRecord(finding=f, status=RemediationStatus.PENDING, timings={"DETECT": detect_time_ast})
                 for f in ast_findings
             ]
             yield f"data: {_dump_state(f'AST pass complete: {len(ast_findings)} finding(s) detected. Running Semgrep...')}\n\n"
 
-            # --- PASS 2: Semgrep Semantic Scan (~15-18s) ---
+            # Pass 2: Semgrep scan
             semgrep_findings = []
             if use_semgrep:
                 semgrep_scanner = SemgrepScanner()
-                if semgrep_scanner.is_available():
-                    semgrep_findings = semgrep_scanner.scan_paths(python_files)
+                if await asyncio.to_thread(semgrep_scanner.is_available):
+                    semgrep_findings = await asyncio.to_thread(semgrep_scanner.scan_paths, python_files)
 
-            # Correlate and deduplicate AST + Semgrep
             intermediate_findings = _deduplicate(ast_findings + semgrep_findings)
             detect_time_semgrep = time.time() - t0
             records = [
@@ -202,13 +207,12 @@ async def pipeline(
             ]
             yield f"data: {_dump_state(f'Semgrep correlated {len(intermediate_findings)} unique finding(s). Running Bandit...')}\n\n"
 
-            # --- PASS 3: Bandit Python Security Linter (~3-5s) ---
+            # Pass 3: Bandit scan
             bandit_scanner = BanditScanner()
             bandit_findings = []
-            if bandit_scanner.is_available():
-                bandit_findings = bandit_scanner.scan_paths(python_files)
+            if await asyncio.to_thread(bandit_scanner.is_available):
+                bandit_findings = await asyncio.to_thread(bandit_scanner.scan_paths, python_files)
 
-            # Final deduplicated bundle
             final_findings = _deduplicate(ast_findings + semgrep_findings + bandit_findings)
             total_detect_time = time.time() - t0
             records = [
@@ -230,7 +234,7 @@ async def pipeline(
 
         yield f"data: {_dump_state(f'Detection complete: {len(records)} findings confirmed. Initializing reasoning engine...')}\n\n"
 
-        # --- Remediation & Verification Loops ---
+        # Remediation and verification loop
         verifier = SandboxVerifier(timeout_seconds=SANDBOX_TIMEOUT_S)
 
         for i, record in enumerate(records):
@@ -252,7 +256,8 @@ async def pipeline(
                 t_verify = time.time()
                 yield f"data: {_dump_state(f'Running secure sandbox verification for finding {i+1}')}\n\n"
 
-                verification = verifier.verify(
+                verification = await asyncio.to_thread(
+                    verifier.verify,
                     finding_id=finding.finding_id,
                     source_code=content,
                     remediation=reasoning,
@@ -277,7 +282,8 @@ async def pipeline(
 
                     record.reasoning = reasoning
                     t_verify_retry = time.time()
-                    verification = verifier.verify(
+                    verification = await asyncio.to_thread(
+                        verifier.verify,
                         finding_id=finding.finding_id,
                         source_code=content,
                         remediation=reasoning,
@@ -302,6 +308,11 @@ async def pipeline(
                 record.verification = VerificationResult(verdict=VerificationVerdict.ERROR, log_excerpt=str(exc))
                 yield f"data: {_dump_state(f'Pipeline error: {exc}')}\n\n"
 
-        yield f"data: {_dump_state('All autonomous remediation workflows finished successfully.')}\n\n"
+        verified = sum(1 for r in records if r.status == RemediationStatus.VERIFIED)
+        if verified == len(records):
+            final_action = "All autonomous remediation workflows verified successfully."
+        else:
+            final_action = f"Workflow finished: {verified}/{len(records)} verified, {len(records) - verified} escalated for human review."
+        yield f"data: {_dump_state(final_action)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

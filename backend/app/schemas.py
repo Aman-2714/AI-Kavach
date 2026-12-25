@@ -103,6 +103,7 @@ class RemediationOutput(BaseModel):
     attack_scenario: str = Field(..., description="Exploit narrative")
     patch_diff: str = Field(..., description="Unified git diff")
     patch_explanation: str = Field(..., description="Patch explanation")
+    patched_code: Optional[str] = Field(None, description="Complete fixed Python source file")
     test_cases: List[TestCase] = Field(default_factory=list)
 
     @field_validator("patch_diff")

@@ -1,12 +1,3 @@
-/**
- * FindingCard.jsx
- *
- * Layer 6 (frontend) component for AI Cyber Kavach.
- * Displays a single vulnerability finding aligned directly with schemas.py:
- *  - finding.title, finding.line_start / line_end, finding.severity
- *  - record.reasoning.root_cause, attack_scenario, and patch_explanation
- */
-
 import React from "react";
 
 function getSeverityStyles(severity) {
@@ -41,6 +32,19 @@ function getSeverityStyles(severity) {
   }
 }
 
+function getVerdictStyles(verdict) {
+  switch (verdict) {
+    case "PASS":
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/50";
+    case "FAIL":
+      return "bg-rose-500/15 text-rose-400 border-rose-500/50";
+    case "ERROR":
+      return "bg-amber-500/15 text-amber-400 border-amber-500/50";
+    default:
+      return "bg-slate-800 text-slate-400 border-slate-700";
+  }
+}
+
 function formatLines(start, end, legacyLine) {
   if (start !== undefined && start !== null) {
     return end && end !== start ? `Lines ${start}-${end}` : `Line ${start}`;
@@ -62,6 +66,9 @@ export default function FindingCard({ finding, record }) {
   const rootCause = reasoning?.root_cause || reasoning?.analysis;
   const attackScenario = reasoning?.attack_scenario;
 
+  const verification = record?.verification;
+  const verdict = verification?.verdict || "NOT_RUN";
+
   const styles = getSeverityStyles(severity);
 
   return (
@@ -81,7 +88,7 @@ export default function FindingCard({ finding, record }) {
           <div className="mt-1 flex items-center gap-3 font-mono text-[11px] text-slate-500">
             {findingId && <span>ID: {findingId}</span>}
             {lineLabel && <span>{lineLabel}</span>}
-            {finding?.scanner && <span>Scanner: {finding.scanner}</span>}
+            {finding?.source && <span>Source: {finding.source}</span>}
           </div>
         </div>
 
@@ -102,7 +109,7 @@ export default function FindingCard({ finding, record }) {
         {description || "No description provided for this finding."}
       </p>
 
-      {/* Reasoning Section: Root Cause & Attack Scenario */}
+      {/* Reasoning */}
       {rootCause && (
         <div className="mt-4 space-y-3 rounded-md border-l-2 border-emerald-500/60 bg-slate-950 p-4">
           <div>
@@ -126,6 +133,36 @@ export default function FindingCard({ finding, record }) {
                 {attackScenario}
               </p>
             </div>
+          )}
+        </div>
+      )}
+
+      {/* Sandbox Verification */}
+      {verification && (
+        <div className="mt-4 rounded-md border border-slate-800 bg-slate-950 p-4 font-mono">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-widest text-cyan-400">
+              Sandbox Verification
+            </span>
+            <span
+              className={[
+                "rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest",
+                getVerdictStyles(verdict),
+              ].join(" ")}
+            >
+              {verdict}
+            </span>
+          </div>
+
+          <div className="mt-2 flex items-center gap-4 text-[11px]">
+            <span className="text-emerald-400">{verification.tests_passed ?? 0} passed</span>
+            <span className="text-rose-400">{verification.tests_failed ?? 0} failed</span>
+          </div>
+
+          {verification.log_excerpt && (
+            <pre className="mt-3 max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded border border-slate-800 bg-black/40 p-3 text-[11px] leading-relaxed text-slate-400">
+              {verification.log_excerpt}
+            </pre>
           )}
         </div>
       )}

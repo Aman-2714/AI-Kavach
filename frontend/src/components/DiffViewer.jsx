@@ -1,27 +1,6 @@
-/**
- * DiffViewer.jsx
- *
- * Layer 6 (frontend) component for AI Cyber Kavach.
- *
- * Renders a unified diff string (a `RemediationOutput.patch_diff` from the
- * backend) line-by-line with color coding, so the human operator can
- * visually verify a candidate fix before trusting it.
- *
- * The line-classification logic below was unit tested standalone — against
- * every diff line type (file headers, hunk headers, added/removed/context
- * lines, the "no newline at end of file" marker, and empty/null input) —
- * before being embedded here.
- */
-
 import React from "react";
 
-/**
- * Classifies a single diff line into a rendering category. Checked in this
- * order deliberately: file headers ("--- a/x", "+++ b/x") both begin with
- * the same character as removed/added lines, so they must be matched
- * before the generic "+"/"-" checks or every patch's header would render
- * as a bogus giant removed/added line.
- */
+// Match file headers (+++/---) before generic +/- checks
 function classifyDiffLine(line) {
   if (line.startsWith("@@")) return "hunk";
   if (line.startsWith("+++") || line.startsWith("---")) return "file-header";
@@ -30,7 +9,7 @@ function classifyDiffLine(line) {
   if (line.startsWith("-")) return "removed";
   if (line.startsWith(" ")) return "context";
   if (line.startsWith("\\")) return "meta"; // "\ No newline at end of file"
-  return "context"; // blank lines / anything unrecognized render as neutral
+  return "context";
 }
 
 function parseDiffLines(patchDiff) {
@@ -42,7 +21,6 @@ function parseDiffLines(patchDiff) {
   }));
 }
 
-/** Tailwind classes for each diff line category. */
 function lineClasses(type) {
   switch (type) {
     case "added":
@@ -61,7 +39,6 @@ function lineClasses(type) {
   }
 }
 
-/** The leading gutter glyph shown before each line, mirroring its diff marker. */
 function gutterGlyph(type) {
   if (type === "added") return "+";
   if (type === "removed") return "-";

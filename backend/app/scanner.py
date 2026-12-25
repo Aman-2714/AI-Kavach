@@ -1,37 +1,3 @@
-"""
-scanner.py
-
-Layer 2 of the AI Cyber Kavach Raven-style CRS pipeline: deterministic
-vulnerability detection.
-
-Three complementary engines feed a single EvidenceBundle:
-  - PythonASTScanner : primary, guaranteed-runnable, pure-stdlib `ast`-based
-                        source-to-sink heuristic taint scanner. No subprocess,
-                        no external binary, no network — cannot fail to run.
-  - SemgrepScanner    : secondary, shells out to the real `semgrep` CLI for
-                        broader semantic pattern matching. Fully optional — any
-                        failure is caught and logged.
-  - BanditScanner     : tertiary, shells out to `bandit` for Python-specific AST
-                        security issues (e.g., hardcoded secrets, unsafe deserialization,
-                        weak cryptography, and SQL string construction). Fully optional.
-
-All engines emit `schemas.Finding` objects; `scan_target()` merges and
-deduplicates them into a single `schemas.EvidenceBundle`.
-
-SCHEMA GAP HANDLING:
-  `schemas.FindingSource` defines SEMGREP, ZAP, FUZZING, MANUAL. Until a schema
-  migration adds dedicated AST and BANDIT enum values, non-Semgrep findings are
-  tagged `FindingSource.MANUAL` (or `FindingSource.BANDIT` if defined) and their
-  titles are prefixed with [AST] or [BANDIT] for clear downstream provenance.
-
-WINDOWS NOTE:
-  Both SemgrepScanner and BanditScanner resolve their executables via `shutil.which()`
-  rather than passing bare strings to `subprocess.run()`. On Windows, this ensures
-  extension resolution (.exe/.cmd/.bat) inside the active virtual environment.
-
-Requires Python 3.9+ (uses `ast.unparse`).
-"""
-
 from __future__ import annotations
 
 import ast
@@ -50,20 +16,15 @@ from app.schemas import EvidenceBundle, Finding, FindingSource, Severity
 logger = logging.getLogger("ai_cyber_kavach.scanner")
 
 
-# --------------------------------------------------------------------------- #
-# Vulnerability rule definitions (source/sink heuristics)
-# --------------------------------------------------------------------------- #
+# Vulnerability rule definitions
 
-# Substrings that mark a value as attacker-controlled at its point of origin.
 TAINT_SOURCE_PATTERNS: List[str] = [
     "request.args", "request.form", "request.values", "request.GET",
     "request.POST", "request.data", "request.json", "request.cookies",
     "request.headers", "request.files",
 ]
-TAINT_SOURCE_CALLS: Set[str] = {"input"}  # builtins whose return value is tainted
+TAINT_SOURCE_CALLS: Set[str] = {"input"}
 
-# Sink categories: substrings of the *called* attribute/function name that make
-# a call security-sensitive, mapped to the vulnerability class they can trigger.
 SQL_SINK_NAMES: Set[str] = {"execute", "executemany", "executescript", "raw"}
 PATH_SINK_NAMES: Set[str] = {"open", "remove", "unlink", "rmdir", "removedirs", "rename", "send_file", "sendfile"}
 PATH_SINK_MODULE_FUNCS: Set[str] = {"os.remove", "os.unlink", "os.rmdir", "os.rename", "shutil.rmtree"}
@@ -72,29 +33,14 @@ XSS_SINK_NAMES: Set[str] = {"render_template_string", "Response", "make_response
 
 @dataclass
 class TaintedSymbol:
-    """Tracks why a local variable is considered attacker-controlled."""
     name: str
     origin_line: int
     reason: str
 
 
-# --------------------------------------------------------------------------- #
-# PythonASTScanner — primary, guaranteed-runnable engine
-# --------------------------------------------------------------------------- #
+# PythonASTScanner
 
 class _FunctionTaintVisitor(ast.NodeVisitor):
-    """
-    Intraprocedural, single-pass taint tracker for one function (or module)
-    scope.
-
-    Deliberately simple by design (Raven CRS principle: deterministic over
-    fuzzy) — this is NOT a full dataflow/points-to analysis. It tracks:
-      - direct assignment from a known taint source
-      - propagation through simple re-assignment, string concatenation,
-        f-strings, `.format()`, and `%`-formatting
-    and flags any tracked, tainted value that reaches a known sink call.
-    """
-
     def __init__(self, file_path: str, source_lines: List[str]):
         self.file_path = file_path
         self.source_lines = source_lines
@@ -109,11 +55,10 @@ class _FunctionTaintVisitor(ast.NodeVisitor):
     def _unparse(self, node: ast.AST) -> str:
         try:
             return ast.unparse(node)
-        except Exception:  # noqa: BLE001 — unparse must never crash the scan
+        except Exception:  # noqa: BLE001
             return ""
 
     def _expr_is_tainted(self, node: ast.AST) -> Optional[str]:
-        """Returns a taint reason string if `node` evaluates to tainted data."""
         if isinstance(node, ast.Name) and node.id in self.tainted:
             return self.tainted[node.id].reason
 
@@ -187,7 +132,7 @@ class _FunctionTaintVisitor(ast.NodeVisitor):
         call_name = self._call_name(node)
         full_path = self._full_call_path(node)
 
-        # SQL injection sink: cursor.execute(tainted_sql)
+        # SQL injection sink
         if call_name in SQL_SINK_NAMES and node.args:
             reason = self._expr_is_tainted(node.args[0])
             if reason:
@@ -202,7 +147,7 @@ class _FunctionTaintVisitor(ast.NodeVisitor):
                     ),
                 )
 
-        # Path traversal sink: open(tainted_path) / os.remove(tainted)
+        # Path traversal sink
         if (call_name in PATH_SINK_NAMES or full_path in PATH_SINK_MODULE_FUNCS) and node.args:
             reason = self._expr_is_tainted(node.args[0])
             if reason:
@@ -217,7 +162,7 @@ class _FunctionTaintVisitor(ast.NodeVisitor):
                     ),
                 )
 
-        # XSS sink: render_template_string / Response / make_response
+        # XSS sink
         if call_name in XSS_SINK_NAMES and node.args:
             reason = self._expr_is_tainted(node.args[0])
             if reason:
@@ -254,10 +199,6 @@ class _FunctionTaintVisitor(ast.NodeVisitor):
 
 
 class PythonASTScanner:
-    """
-    Primary, guaranteed-runnable static scanner using Python's standard `ast`.
-    """
-
     def scan_file(self, file_path: Path) -> List[Finding]:
         try:
             source = file_path.read_text(encoding="utf-8")
@@ -297,15 +238,9 @@ class PythonASTScanner:
         return findings
 
 
-# --------------------------------------------------------------------------- #
-# SemgrepScanner — secondary, optional semantic engine
-# --------------------------------------------------------------------------- #
+# SemgrepScanner
 
 class SemgrepScanner:
-    """
-    Secondary detection engine that shells out to the Semgrep CLI.
-    """
-
     def __init__(self, config: str = "auto", timeout_seconds: int = 60):
         self.config = config
         self.timeout_seconds = timeout_seconds
@@ -411,17 +346,9 @@ class SemgrepScanner:
         )
 
 
-# --------------------------------------------------------------------------- #
-# BanditScanner — tertiary, optional Python security linter
-# --------------------------------------------------------------------------- #
+# BanditScanner
 
 class BanditScanner:
-    """
-    Tertiary detection engine that shells out to `bandit` for specialized Python
-    vulnerability heuristics (e.g., B608 for SQL injection, B301 for pickle,
-    B303 for insecure hashes, and B108 for insecure temp files).
-    """
-
     def __init__(self, timeout_seconds: int = 60):
         self.timeout_seconds = timeout_seconds
         self._resolved_path: Optional[str] = None
@@ -461,8 +388,7 @@ class BanditScanner:
             logger.warning("bandit CLI unavailable; skipping Bandit pass")
             return []
 
-        # Bandit returns 0 when no issues are found, and 1 when issues ARE found.
-        # Both exit codes output valid JSON reports to stdout.
+        # Exit code 0 = clean, 1 = issues found; both emit valid JSON
         cmd = [exe, "-r", *[str(p) for p in paths], "-f", "json", "-q"]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=self.timeout_seconds)
@@ -492,8 +418,7 @@ class BanditScanner:
     def _to_finding(raw: dict) -> Finding:
         test_id = raw.get("test_id", "BANDIT")
         issue_text = raw.get("issue_text", "Bandit detected potential security issue.")
-        
-        # Extract CWE if present
+
         cwe_id = None
         issue_cwe = raw.get("issue_cwe")
         if isinstance(issue_cwe, dict) and issue_cwe.get("id"):
@@ -507,13 +432,12 @@ class BanditScanner:
             "LOW": Severity.LOW,
         }
         severity = severity_map.get(str(raw.get("issue_severity", "MEDIUM")).upper(), Severity.MEDIUM)
-        
+
         line_num = raw.get("line_number")
         line_range = raw.get("line_range")
         line_start = line_num or (line_range[0] if line_range else None)
         line_end = (line_range[-1] if line_range else line_num) or line_start
 
-        # Use FindingSource.BANDIT if available in schemas, otherwise fallback to MANUAL
         source = getattr(FindingSource, "BANDIT", FindingSource.MANUAL)
 
         return Finding(
@@ -530,9 +454,7 @@ class BanditScanner:
         )
 
 
-# --------------------------------------------------------------------------- #
-# Orchestration
-# --------------------------------------------------------------------------- #
+# Orchestration & deduplication
 
 def _resolve_python_files(target: Path) -> List[Path]:
     if target.is_file():
@@ -543,7 +465,7 @@ def _resolve_python_files(target: Path) -> List[Path]:
 
 
 def _source_priority(finding: Finding) -> int:
-    """Ranks finding sources: Semgrep > Bandit > AST."""
+    # Semgrep > Bandit > AST
     if finding.source == FindingSource.SEMGREP:
         return 3
     if "[BANDIT]" in finding.title or getattr(finding, "source", None) == getattr(FindingSource, "BANDIT", None):
@@ -560,52 +482,41 @@ _SEVERITY_RANK: Dict[Severity, int] = {
 }
 
 
+def _ranges_overlap(a: Finding, b: Finding) -> bool:
+    if (a.file_path and b.file_path and Path(a.file_path).resolve() != Path(b.file_path).resolve()) or (bool(a.file_path) != bool(b.file_path)):
+        return False
+    if a.line_start is None or b.line_start is None:
+        return a.line_start is None and b.line_start is None
+    a_end = a.line_end if a.line_end is not None else a.line_start
+    b_end = b.line_end if b.line_end is not None else b.line_start
+    return a.line_start <= b_end and b.line_start <= a_end
+
+
 def _deduplicate(findings: List[Finding]) -> List[Finding]:
-    """
-    Collapses findings that point at the same (file_path, line_start)
-    across engines, WITHOUT requiring a matching cwe_id.
+    # Merge overlapping findings by severity, then source priority
+    ranked = sorted(
+        enumerate(findings),
+        key=lambda item: (-_SEVERITY_RANK.get(item[1].severity, 0), -_source_priority(item[1]), item[0]),
+    )
+    survivors: List[Tuple[int, Finding]] = []
+    folded_cwes: List[Set[str]] = []
 
-    Previously keyed on (file_path, line_start, cwe_id) too, which meant
-    AST, Semgrep, and Bandit flagging the exact same line under different
-    CWE classifications — a common occurrence, since different rule engines
-    frequently name the same underlying issue differently — counted as N
-    separate findings. Since main.py runs one full LLM reasoning (plus up
-    to MAX_RETRIES healing) cycle per surviving finding, that multiplied
-    real Groq/fallback API calls by N for what was really one
-    vulnerability — a direct contributor to rate-limit exhaustion when
-    Semgrep and Bandit are both enabled alongside the AST scanner.
+    for index, finding in ranked:
+        for slot, (kept_index, kept) in enumerate(survivors):
+            if not _ranges_overlap(kept, finding):
+                continue
+            cwe = finding.cwe_id
+            if cwe and cwe != kept.cwe_id and cwe not in folded_cwes[slot]:
+                folded_cwes[slot].add(cwe)
+                note = f"Also flagged as {cwe} by another finding on overlapping lines."
+                kept = kept.model_copy(update={"description": f"{kept.description} {note}".strip()})
+                survivors[slot] = (kept_index, kept)
+            break
+        else:
+            survivors.append((index, finding))
+            folded_cwes.append(set())
 
-    When findings collide on (file_path, line_start), the winner is chosen
-    by severity first — a HIGH finding is never silently displaced by a
-    LOWER one just because of scan order — then by `_source_priority`
-    (Semgrep > Bandit > AST) as a tiebreak among equal-severity findings,
-    rather than an arbitrary first-in-list pick. The discarded duplicate's
-    CWE classification, when it genuinely differs from the survivor's, is
-    folded into the survivor's description rather than silently dropped —
-    only the redundant reasoning call is eliminated, not the information.
-    """
-    best: Dict[Tuple[Optional[str], Optional[int]], Finding] = {}
-    for finding in findings:
-        key = (finding.file_path, finding.line_start)
-        existing = best.get(key)
-        if existing is None:
-            best[key] = finding
-            continue
-
-        existing_rank = _SEVERITY_RANK.get(existing.severity, 0)
-        new_rank = _SEVERITY_RANK.get(finding.severity, 0)
-        prefer_new = new_rank > existing_rank or (
-            new_rank == existing_rank and _source_priority(finding) > _source_priority(existing)
-        )
-        winner, loser = (finding, existing) if prefer_new else (existing, finding)
-
-        if loser.cwe_id and loser.cwe_id != winner.cwe_id:
-            note = f"Also flagged as {loser.cwe_id} by another engine on this same line."
-            if note not in winner.description:
-                winner = winner.model_copy(update={"description": f"{winner.description} {note}".strip()})
-
-        best[key] = winner
-    return list(best.values())
+    return [finding for _, finding in sorted(survivors, key=lambda item: item[0])]
 
 
 def scan_target(
@@ -615,15 +526,6 @@ def scan_target(
     use_bandit: bool = True,
     semgrep_config: str = "auto",
 ) -> EvidenceBundle:
-    """
-    Runs the full Layer 2 detection pipeline against `target_path` (a single
-    .py file or a directory tree) and returns a populated EvidenceBundle.
-
-    Orchestrates:
-      1. PythonASTScanner (guaranteed run)
-      2. SemgrepScanner (if use_semgrep is True)
-      3. BanditScanner (if use_bandit is True)
-    """
     target = Path(target_path)
     python_files = _resolve_python_files(target)
     app_name = application_name or target.name or str(target)
@@ -632,12 +534,12 @@ def scan_target(
         logger.warning("No Python files found under %s", target_path)
         return EvidenceBundle(target_application=app_name, findings=[], correlated=False, notes="No .py files found")
 
-    # 1. Primary stdlib AST engine
+    # Pass 1: AST
     ast_scanner = PythonASTScanner()
     ast_findings = ast_scanner.scan_paths(python_files)
     logger.info("PythonASTScanner found %d finding(s) across %d file(s)", len(ast_findings), len(python_files))
 
-    # 2. Secondary Semgrep engine
+    # Pass 2: Semgrep
     semgrep_findings: List[Finding] = []
     semgrep_ran = False
     if use_semgrep:
@@ -646,7 +548,7 @@ def scan_target(
         semgrep_findings = semgrep_scanner.scan_paths(python_files)
         logger.info("SemgrepScanner found %d finding(s)", len(semgrep_findings))
 
-    # 3. Tertiary Bandit engine
+    # Pass 3: Bandit
     bandit_findings: List[Finding] = []
     bandit_ran = False
     if use_bandit:

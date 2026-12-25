@@ -37,6 +37,7 @@ function getStepState(stepIndex, status) {
 
   const isFinalStep = stepIndex === STEPS.length - 1;
 
+  if (STEPS[stepIndex].key === "VERIFY" && isTerminalFailure(status)) return "failed";
   if (stepIndex < activeIndex) return "complete";
   if (stepIndex > activeIndex) return "pending";
 
@@ -107,7 +108,7 @@ export default function PipelineTracker({ status, retryCount = 0, findingsCount 
 
   useEffect(() => {
     let interval = null;
-    if (activeIndex !== -1 && status !== "VERIFIED" && status !== "ESCALATED") {
+    if (activeIndex !== -1 && !isTerminalSuccess(status) && !isTerminalFailure(status)) {
       setElapsedActiveTime(0);
       interval = setInterval(() => {
         setElapsedActiveTime((prev) => prev + 1);

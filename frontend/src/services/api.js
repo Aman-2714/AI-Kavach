@@ -52,10 +52,7 @@ export async function scanCode(codeString, useSemgrep = true) {
   }
 }
 
-/**
- * Runs the full Raven CRS pipeline using Server-Sent Events (SSE).
- * Fires the `onProgress` callback every time the backend yields a status update.
- */
+// Streams pipeline updates via SSE and fires onProgress for each event
 export async function runPipeline(codeString, useSemgrep = true, onProgress) {
   try {
     const formData = new FormData();
@@ -81,7 +78,7 @@ export async function runPipeline(codeString, useSemgrep = true, onProgress) {
 
       buffer += decoder.decode(value, { stream: true });
       const parts = buffer.split("\n\n");
-      buffer = parts.pop(); 
+      buffer = parts.pop();
 
       for (const part of parts) {
         if (part.startsWith("data: ")) {

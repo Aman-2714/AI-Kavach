@@ -1,25 +1,5 @@
-/**
- * FileUpload.jsx
- *
- * Layer 6 (frontend) input component for AI Cyber Kavach.
- *
- * Lets the operator supply target source code either by pasting it directly
- * into the code area or by dragging a file onto the dropzone. Also exposes
- * the Semgrep toggle and the "Run CRS" trigger, handed up via `onSubmit`.
- *
- * The file-read, drop-extraction, and submit-guard logic below was unit
- * tested standalone (mirroring FileReader's onload/onerror callback shape,
- * dataTransfer.files edge cases, and the loading/empty-input guards) before
- * being embedded here.
- */
-
 import React, { useCallback, useRef, useState } from "react";
 
-/**
- * Wraps FileReader in a Promise. `readerFactory` exists purely so this
- * function stays testable outside a browser (defaults to the real
- * FileReader in production).
- */
 function readFileAsText(file, readerFactory = () => new FileReader()) {
   return new Promise((resolve, reject) => {
     const reader = readerFactory();
@@ -29,7 +9,6 @@ function readFileAsText(file, readerFactory = () => new FileReader()) {
   });
 }
 
-/** Pulls the first dropped file out of a drag event's dataTransfer, or null. */
 function extractDroppedFile(dataTransfer) {
   if (!dataTransfer || !dataTransfer.files || dataTransfer.files.length === 0) {
     return null;
@@ -37,7 +16,6 @@ function extractDroppedFile(dataTransfer) {
   return dataTransfer.files[0];
 }
 
-/** Submit is only allowed when not already loading and there's non-whitespace code. */
 function canSubmit(codeText, isLoading) {
   return !isLoading && typeof codeText === "string" && codeText.trim().length > 0;
 }
@@ -198,11 +176,9 @@ export default function FileUpload({ onSubmit, isLoading = false }) {
         </label>
       </div>
 
-      {/* Controls row: Semgrep toggle + submit button */}
+      {/* Controls row */}
       <div className="mt-5 flex flex-col items-stretch justify-between gap-4 border-t border-cyan-900/40 pt-4 sm:flex-row sm:items-center">
-        {/* Semgrep toggle switch — plain flex row, no nested interactive
-            elements, every child pinned with shrink-0 so neither the switch
-            nor its label can be squeezed by the sibling submit button. */}
+        {/* Semgrep toggle */}
         <div className="flex min-w-0 shrink-0 items-center gap-3">
           <button
             type="button"
