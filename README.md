@@ -4,7 +4,7 @@ AI Cyber Kavach is an autonomous vulnerability detection, patch synthesis, and s
 
 ## Pipeline Architecture
 
-1. **Detection (`backend/app/scanner.py`)**
+1. **Detection (`backend/app/scanner.py`)** 
    - Runs three complementary static analyzers: a pure-stdlib Python AST taint tracker (fast pass), **Semgrep**, and **Bandit**.
    - Merges overlapping line ranges across engines by severity and source priority (`Semgrep > Bandit > AST`) while folding distinct CWE metadata into the surviving finding.
 2. **Reasoning & Patch Synthesis (`backend/app/reasoning_engine.py`)**
